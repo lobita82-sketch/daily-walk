@@ -877,5 +877,386 @@ render();
 loadOnlineHabits();
 
 // END OF ONLINE HABIT TRACKER
+// START OF ONLINE WORD, CARDS AND REFLECTIONS
+(() => {
+  let generation = 0, owner = null, busy = false, ready = false;
+  let loadedDate = '', planId = null, planStart = null;
+  const date = () => localPlannerDate();
+  const fields = ['gratitude', 'reflection', 'wordReflection'];
+  const value = id => document.getElementById(id).value;
+  const checked = result => {
+    if (result.error) throw result.error;
+    return result.data;
+  };
 
+  function clear() {
+    ready = false;
+    owner = null;
+    planId = null;
+    planStart = null;
+    Object.assign(state, {
+      cards: [],
+      idx: 0,
+      flipped: false,
+      sessions: [false,false,false,false],
+      chapter: defaultState.chapter,
+      day: 1,
+      portion: defaultState.portion,
+      portionText: defaultState.portionText,
+      quote: defaultState.quote,
+      reflections: {},
+      gratitude: '',
+      reflection: ''
+    });
+    render();
+  }
+
+  const baseRender = render;
+  let preserve = true;
+
+  render = function () {
+    const drafts = preserve ? fields.map(value) : null;
+    baseRender();
+    if (drafts) fields.forEach((id,i) => {
+      document.getElementById(id).value = drafts[i];
+    });
+  };
+
+  function freshRender() {
+    preserve = false;
+    try {
+      render();
+    } finally {
+      preserve = true;
+    }
+  }
+
+  async function load(resetDrafts = false) {
+    const ticket = ++generation, today = date();
+
+    try {
+      const user = await getCurrentUser();
+
+      if (ticket !== generation) return;
+
+      if (!user) {
+        clear();
+        freshRender();
+        return;
+      }
+
+      const results = await Promise.all([
+        db.from('flashcards')
+          .select('*')
+          .eq('user_id',user.id)
+          .order('created_at'),
+
+        db.from('scripture_plans')
+          .select('*')
+          .eq('user_id',user.id)
+          .order('created_at',{ascending:false})
+          .limit(1),
+
+        db.from('recall_sessions')
+          .select('*')
+          .eq('user_id',user.id)
+          .eq('recall_date',today),
+
+        db.from('daily_reflections')
+          .select('*')
+          .eq('user_id',user.id)
+          .eq('reflection_date',today)
+          .maybeSingle()
+      ]);
+
+      if (ticket !== generation) return;
+
+      const [cards, plans, sessions, reflection] =
+        results.map(checked);
+
+      const plan = plans[0];
+      const oldOwner = owner;
+
+      owner = user.id;
+      loadedDate = today;
+      ready = true;
+
+      state.cards = cards;
+      state.idx = Math.max(
+        0,Math.min(state.idx,cards.length-1)
+      );
+
+      planId = plan?.id || null;
+      planStart = plan?.start_date || null;
+
+      if (plan) Object.assign(state,{
+        chapter:plan.chapter,
+        day:plan.day_number,
+        portion:plan.portion || '',
+        portionText:plan.portion_text || '',
+        quote:plan.quote || ''
+      });
+
+      state.sessions = [1,2,3,4].map(n =>
+        sessions.some(s =>
+          s.session_number === n && s.completed
+        )
+      );
+
+      state.gratitude = reflection?.gratitude || '';
+      state.reflection = reflection?.reflection || '';
+
+      state.reflections = {
+        [state.day]:reflection?.scripture_reflection || ''
+      };
+
+      if (resetDrafts || oldOwner !== owner) {
+        freshRender();
+      } else {
+        render();
+      }
+
+    } catch (e) {
+      if(ticket === generation) {
+        ready = false;
+        toast('Unable to load online features: '+e.message);
+      }
+    }
+  }
+
+  async function action(fn) {
+    if (busy) return;
+
+    if (!ready || loadedDate !== date()) {
+      toast('Log in or wait for online data to load.');
+      await load(true);
+      return;
+    }
+
+    busy = true;
+    const expected = owner, ticket = generation;
+
+    try {
+      const user = await getCurrentUser();
+
+      if (!user || user.id !== expected ||
+          ticket !== generation) {
+        throw Error('Account changed. Try again.');
+      }
+
+      await fn(user.id);
+
+      if (ticket === generation) await load(false);
+
+    } catch(e) {
+      alert('Online feature: '+e.message);
+    } finally {
+      busy = false;
+    }
+  }
+
+  saveCard = () => {
+    const front = value('mFront').trim();
+    const back = value('mBack').trim();
+
+    if (!front || !back) {
+      return toast('Enter both sides.');
+    }
+
+    return action(async user_id => {
+      checked(await db.from('flashcards')
+        .insert({user_id,front,back}));
+
+      closeModal();
+      toast('Flashcard saved online!');
+    });
+  };
+
+  deleteCard = i => {
+    const id = state.cards[i]?.id;
+
+    if (!id || !confirm('Delete this flashcard?')) return;
+
+    return action(async uid => {
+      checked(await db.from('flashcards')
+        .delete()
+        .eq('id',id)
+        .eq('user_id',uid)
+        .select('id')
+        .single());
+
+      toast('Flashcard deleted.');
+    });
+  };
+
+  rateCard = status => {
+    const id = state.cards[state.idx]?.id;
+    if (!id) return;
+
+    return action(async uid => {
+      checked(await db.from('flashcards')
+        .update({review_status:status})
+        .eq('id',id)
+        .eq('user_id',uid)
+        .select('id')
+        .single());
+
+      nextCard();
+      toast('Review status saved!');
+    });
+  };
+
+  const baseEditChapter = editChapter;
+
+  editChapter = () => {
+    baseEditChapter();
+
+    const input = document.createElement('input');
+    input.id = 'mDay';
+    input.type = 'number';
+    input.min = 1;
+    input.max = 7;
+    input.value = state.day;
+
+    const label = document.createElement('label');
+    label.textContent = 'Day of weekly plan (1-7)';
+    label.className = 'small';
+
+    const actions =
+      document.querySelector('#modalbox .modalactions');
+
+    actions.before(label,input);
+  };
+
+  saveChapter = () => {
+    const chapter = value('mChapter').trim();
+    const day_number = Number(value('mDay'));
+
+    if (!chapter || !Number.isInteger(day_number) ||
+        day_number < 1 || day_number > 7) {
+      return toast('Enter a chapter and day from 1 to 7.');
+    }
+
+    const portion = value('mPortion').trim();
+    const portion_text = value('mText').trim();
+    const quote = value('mQuote').trim();
+
+    return action(async user_id => {
+      const start_date =
+        chapter === state.chapter && planStart
+        ? planStart : date();
+
+      checked(await db.from('scripture_plans')
+        .insert({
+          user_id,
+          chapter,
+          day_number,
+          portion,
+          portion_text,
+          quote,
+          start_date
+        }));
+
+      closeModal();
+      toast('Scripture portion saved online!');
+    });
+  };
+
+  toggleSession = i => {
+    if (i < 0 || i > 3) return;
+
+    const completed = !state.sessions[i];
+
+    return action(async user_id => {
+      checked(await db.from('recall_sessions')
+        .upsert({
+          user_id,
+          recall_date:date(),
+          session_number:i+1,
+          completed
+        },{
+          onConflict:'user_id,recall_date,session_number'
+        }));
+
+      toast('Recall progress saved!');
+    });
+  };
+
+  saveReflection = () => {
+    const scripture_reflection = value('wordReflection');
+
+    return action(async user_id => {
+      checked(await db.from('daily_reflections')
+        .upsert({
+          user_id,
+          reflection_date:date(),
+          scripture_reflection
+        },{
+          onConflict:'user_id,reflection_date',
+          defaultToNull:false
+        }));
+
+      toast('Scripture reflection saved online!');
+    });
+  };
+
+  saveEvening = () => {
+    const gratitude = value('gratitude');
+    const reflection = value('reflection');
+
+    return action(async user_id => {
+      checked(await db.from('daily_reflections')
+        .upsert({
+          user_id,
+          reflection_date:date(),
+          gratitude,
+          reflection
+        },{
+          onConflict:'user_id,reflection_date',
+          defaultToNull:false
+        }));
+
+      toast('Evening reflection saved online!');
+    });
+  };
+
+  // Avoid storing cloud records in shared localStorage.
+  save = function () {
+    render();
+  };
+
+  const baseGo = go;
+
+  go = view => {
+    baseGo(view);
+    if (!ready || loadedDate !== date()) load(true);
+  };
+
+  db.auth.onAuthStateChange((event,session) => {
+    if (event === 'TOKEN_REFRESHED' ||
+        (event === 'SIGNED_IN' &&
+         session?.user?.id === owner)) return;
+
+    ++generation;
+    clear();
+    freshRender();
+
+    setTimeout(() => load(true),0);
+  });
+
+  document.addEventListener('visibilitychange',() => {
+    if (!document.hidden && loadedDate !== date()) {
+      load(true);
+    }
+  });
+
+  setInterval(() => {
+    if (ready && loadedDate !== date()) load(true);
+  },60000);
+
+  clear();
+  freshRender();
+  load(true);
+})();
+// END OF ONLINE WORD, CARDS AND REFLECTIONS
 </script></body></html>
