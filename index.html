@@ -1259,4 +1259,53 @@ loadOnlineHabits();
   load(true);
 })();
 // END OF ONLINE WORD, CARDS AND REFLECTIONS
+// START OF COMMUNITY CHAT DESIGN
+
+(() => {
+  const style = document.createElement('style');
+
+  style.textContent = `
+    #groupPosts {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #e8ede3;
+      padding: 15px;
+      border-radius: 16px;
+      min-height: 300px;
+      max-height: 450px;
+      overflow-y: auto;
+    }
+
+    #groupPosts .deck {
+      background: white;
+      border: none;
+      border-radius: 14px 14px 14px 3px;
+      max-width: 85%;
+      align-self: flex-start;
+      padding: 12px;
+      box-shadow: 0 2px 5px #0000000d;
+    }
+
+    #groupPosts .deck strong {
+      color: #58715d;
+      font-size: 12px;
+    }
+
+    #groupPosts .deck p {
+      margin: 5px 0;
+      overflow-wrap: anywhere;
+      line-height: 1.5;
+    }
+
+    #groupDetailTitle {
+      color: #58715d;
+      font-weight: 600;
+    }
+  `;
+
+  document.head.appendChild(style);
+})();
+
+// END OF COMMUNITY CHAT DESIGN
 </script></body></html>
